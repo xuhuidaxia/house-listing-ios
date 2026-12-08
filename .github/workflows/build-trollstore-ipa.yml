@@ -3,6 +3,9 @@ name: Build TrollStore IPA
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -48,3 +51,15 @@ jobs:
           name: HouseApp-TrollStore-IPA
           path: build/HouseApp-unsigned.ipa
           if-no-files-found: error
+
+      - name: Publish IPA to ipa-build branch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ipa-build
+          mkdir -p artifacts
+          cp build/HouseApp-unsigned.ipa artifacts/HouseApp-unsigned.ipa
+          git add -f artifacts/HouseApp-unsigned.ipa
+          git commit -m "Update unsigned IPA" || true
+          git push -f origin ipa-build
