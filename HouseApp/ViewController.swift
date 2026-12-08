@@ -12,6 +12,12 @@ class ViewController: UIViewController, WKNavigationDelegate {
         configuration.preferences.javaScriptEnabled = true
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
+        let nativeFlag = WKUserScript(
+            source: "window.__houseappNative = true;",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        configuration.userContentController.addUserScript(nativeFlag)
 
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
@@ -59,12 +65,62 @@ class ViewController: UIViewController, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if navigationAction.request.url?.scheme == "houseapp" {
-            decisionHandler(.cancel)
-            loadRemote()
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
             return
         }
+
+        if url.scheme == "houseapp" {
+            decisionHandler(.cancel)
+            handleHouseAppURL(url)
+            return
+        }
+
+        if url.scheme == "tel" {
+            decisionHandler(.cancel)
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            return
+        }
+
         decisionHandler(.allow)
+    }
+
+    private func handleHouseAppURL(_ url: URL) {
+        switch url.host {
+        case "reload":
+            loadRemote()
+        case "call":
+            guard let phone = queryValue(from: url, key: "phone"), !phone.isEmpty,
+                  let telURL = URL(string: "tel:\(phone)") else { return }
+            UIApplication.shared.open(telURL, options: [:], completionHandler: nil)
+        case "share":
+            let title = queryValue(from: url, key: "title") ?? "房源信息"
+            let link = queryValue(from: url, key: "url") ?? Self.startURL
+            share(title: title, link: link)
+        default:
+            break
+        }
+    }
+
+    private func queryValue(from url: URL, key: String) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        return components.queryItems?.first(where: { $0.name == key })?.value
+    }
+
+    private func share(title: String, link: String) {
+        var items: [Any] = [title]
+        if let url = URL(string: link) {
+            items.append(url)
+        } else {
+            items.append(link)
+        }
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            popover.permittedArrowDirections = []
+        }
+        present(controller, animated: true, completion: nil)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
