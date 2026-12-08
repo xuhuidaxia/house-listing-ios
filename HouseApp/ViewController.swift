@@ -6,6 +6,7 @@ class ViewController: UIViewController, WKNavigationDelegate {
 
     private var webView: WKWebView!
     private var didStartRemoteLoad = false
+    private var pendingExternalURL: String?
 
     override func loadView() {
         let configuration = WKWebViewConfiguration()
@@ -30,8 +31,25 @@ class ViewController: UIViewController, WKNavigationDelegate {
         super.viewDidLoad()
         showLocalPage(title: "房源信息", message: "正在加载，请稍候…", isError: false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.loadRemote()
+            guard let self = self else { return }
+            if let pending = self.pendingExternalURL {
+                self.pendingExternalURL = nil
+                self.loadExternalURL(pending)
+            } else {
+                self.loadRemote()
+            }
         }
+    }
+
+    func loadExternalURL(_ urlString: String) {
+        guard !urlString.isEmpty else { return }
+        guard isViewLoaded else {
+            pendingExternalURL = urlString
+            return
+        }
+        guard let url = URL(string: urlString) else { return }
+        didStartRemoteLoad = true
+        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
     }
 
     private func loadRemote() {
@@ -97,6 +115,10 @@ class ViewController: UIViewController, WKNavigationDelegate {
             let title = queryValue(from: url, key: "title") ?? "房源信息"
             let link = queryValue(from: url, key: "url") ?? Self.startURL
             share(title: title, link: link)
+        case "callback":
+            if let target = queryValue(from: url, key: "url") {
+                loadExternalURL(target)
+            }
         default:
             break
         }
