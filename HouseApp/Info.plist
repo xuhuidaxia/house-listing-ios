@@ -31,6 +31,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>用于拍照识别房源表格信息</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于选择房源截图并自动识别房源信息</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>
