@@ -119,8 +119,26 @@ class ViewController: UIViewController, WKNavigationDelegate {
             if let target = queryValue(from: url, key: "url") {
                 loadExternalURL(target)
             }
+        case "clearcache":
+            clearWebCache()
         default:
             break
+        }
+    }
+
+    private func clearWebCache() {
+        let dataStore = WKWebsiteDataStore.default()
+        dataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache,
+                                       WKWebsiteDataTypeMemoryCache,
+                                       WKWebsiteDataTypeCookies,
+                                       WKWebsiteDataTypeLocalStorage,
+                                       WKWebsiteDataTypeSessionStorage,
+                                       WKWebsiteDataTypeWebSQLDatabases,
+                                       WKWebsiteDataTypeIndexedDBDatabases],
+                             modifiedSince: Date(timeIntervalSince1970: 0)) { [weak self] in
+            DispatchQueue.main.async {
+                self?.loadRemote()
+            }
         }
     }
 
