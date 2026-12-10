@@ -1,7 +1,8 @@
 import UIKit
 import WebKit
+import UserNotifications
 
-class ViewController: UIViewController, WKNavigationDelegate {
+class ViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
     private static let startURL = "https://house-listing-87842.app.workbuddy.host/?sharecode=JEJNFY5DUA"
 
     private var webView: WKWebView!
@@ -19,6 +20,8 @@ class ViewController: UIViewController, WKNavigationDelegate {
             forMainFrameOnly: true
         )
         configuration.userContentController.addUserScript(nativeFlag)
+        // 网页 → 原生：绑定聊天会话（后台轮询用）与发送通知
+        configuration.userContentController.add(self, name: "houseapp")
 
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
@@ -127,14 +130,10 @@ class ViewController: UIViewController, WKNavigationDelegate {
     }
 
     private func clearWebCache() {
+        // 只清页面资源缓存，保留 Cookies / LocalStorage，避免清除缓存后被登出、需要重新登录
         let dataStore = WKWebsiteDataStore.default()
         dataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache,
-                                       WKWebsiteDataTypeMemoryCache,
-                                       WKWebsiteDataTypeCookies,
-                                       WKWebsiteDataTypeLocalStorage,
-                                       WKWebsiteDataTypeSessionStorage,
-                                       WKWebsiteDataTypeWebSQLDatabases,
-                                       WKWebsiteDataTypeIndexedDBDatabases],
+                                       WKWebsiteDataTypeMemoryCache],
                              modifiedSince: Date(timeIntervalSince1970: 0)) { [weak self] in
             DispatchQueue.main.async {
                 self?.loadRemote()
@@ -169,5 +168,150 @@ class ViewController: UIViewController, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         showLocalPage(title: "加载失败", message: "房源页面加载失败，请检查网络后重试。", isError: true)
+    }
+}
+
+// MARK: - 网页桥：绑定会话 / 后台补通知
+
+extension ViewController {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "houseapp",
+              let body = message.body as? [String: Any],
+              let cmd = body["cmd"] as? String else { return }
+
+        switch cmd {
+        case "bindChat":
+            ChatPoller.shared.bind(
+                base: body["base"] as? String ?? "",
+                sessionId: body["sessionId"] as? String ?? "",
+                accessKey: body["accessKey"] as? String ?? "",
+                lastId: (body["lastId"] as? NSNumber)?.intValue ?? 0
+            )
+        case "unbindChat":
+            ChatPoller.shared.unbind()
+        case "seen":
+            ChatPoller.shared.setLastId((body["lastId"] as? NSNumber)?.intValue ?? 0)
+        case "notify":
+            // 前台由网页自己弹横幅 + 提示音，原生只在后台补一条系统通知
+            guard UIApplication.shared.applicationState != .active else { return }
+            let title = body["title"] as? String ?? "新消息"
+            let text = body["body"] as? String ?? ""
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = String(text.prefix(60))
+            content.sound = .default
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil),
+                withCompletionHandler: nil
+            )
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - 后台轮询：App 切到后台后由原生继续查新回复并发系统通知
+// 说明：iOS 只给 App 几十秒后台时间，这段时间内能可靠收到；彻底退出后需 APNs（正式签名 + 服务器推送）。
+
+final class ChatPoller {
+    static let shared = ChatPoller()
+
+    private var timer: Timer?
+    private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var base = ""
+    private var sessionId = ""
+    private var accessKey = ""
+    private var lastId = 0
+    private var busy = false
+    private var badge = 0
+
+    func bind(base: String, sessionId: String, accessKey: String, lastId: Int) {
+        self.base = base
+        self.sessionId = sessionId
+        self.accessKey = accessKey
+        if lastId > 0 { self.lastId = max(self.lastId, lastId) }
+    }
+
+    func unbind() {
+        stop()
+        base = ""
+        sessionId = ""
+        accessKey = ""
+    }
+
+    // 网页已读后同步基线，避免切到后台重复推送
+    func setLastId(_ id: Int) {
+        guard id > 0 else { return }
+        lastId = id
+    }
+
+    func start() {
+        guard !base.isEmpty, !sessionId.isEmpty, !accessKey.isEmpty else { return }
+        stop()
+        // 后台续命：切出去后仍能持续查询一段时间
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "chat-poll") { [weak self] in
+            self?.stop()
+        }
+        let t = Timer(timeInterval: 8, repeats: true) { [weak self] _ in
+            self?.poll()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        poll()
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if bgTask != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTask)
+            bgTask = .invalid
+        }
+        busy = false
+    }
+
+    private func poll() {
+        guard !busy, !base.isEmpty, !sessionId.isEmpty, !accessKey.isEmpty else { return }
+        busy = true
+        var comps = URLComponents(string: base + "/.cloud/database/rest/chat_messages")
+        comps?.queryItems = [
+            URLQueryItem(name: "select", value: "id,content,sender_role,created_at"),
+            URLQueryItem(name: "session_id", value: "eq." + sessionId),
+            URLQueryItem(name: "sender_role", value: "neq.visitor"),
+            URLQueryItem(name: "order", value: "created_at.desc"),
+            URLQueryItem(name: "limit", value: "1"),
+        ]
+        guard let url = comps?.url else { busy = false; return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.setValue(accessKey, forHTTPHeaderField: "x-wb-webapp-access-key")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self = self else { return }
+            self.busy = false
+            guard let data = data,
+                  let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                  let row = rows.first,
+                  let id = (row["id"] as? NSNumber)?.intValue else { return }
+            // 第一次只记基线，不把历史消息当新消息推送
+            if self.lastId == 0 {
+                self.lastId = id
+                return
+            }
+            guard id > self.lastId else { return }
+            self.lastId = id
+            let body = (row["content"] as? String) ?? "你有一条新消息"
+            self.notify(body: body)
+        }.resume()
+    }
+
+    private func notify(body: String) {
+        badge += 1
+        let content = UNMutableNotificationContent()
+        content.title = "置业顾问回复了你"
+        content.body = String(body.prefix(60))
+        content.sound = .default
+        content.badge = NSNumber(value: badge)
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 }
