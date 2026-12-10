@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import UserNotifications
+import AVFoundation
 
 class ViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
     private static let startURL = "https://house-listing-87842.app.workbuddy.host/?sharecode=JEJNFY5DUA"
@@ -248,7 +249,9 @@ final class ChatPoller {
     func start() {
         guard !base.isEmpty, !sessionId.isEmpty, !accessKey.isEmpty else { return }
         stop()
-        // 后台续命：切出去后仍能持续查询一段时间
+        // 静音保活：开着音频后台能力，切到微信/锁屏后进程不会被冻结，才能持续收提醒
+        BackgroundKeepAlive.shared.start()
+        // 后台续命兜底：万一保活被系统打断，仍有一段时间可查
         bgTask = UIApplication.shared.beginBackgroundTask(withName: "chat-poll") { [weak self] in
             self?.stop()
         }
@@ -267,6 +270,7 @@ final class ChatPoller {
             UIApplication.shared.endBackgroundTask(bgTask)
             bgTask = .invalid
         }
+        BackgroundKeepAlive.shared.stop()
         busy = false
     }
 
@@ -313,5 +317,66 @@ final class ChatPoller {
         content.badge = NSNumber(value: badge)
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+}
+
+// MARK: - 静音保活
+// Info.plist 里声明了 audio 后台能力，这里循环播放一段静音音频，
+// 让 App 切到微信/锁屏后仍保持运行，轮询才能继续、通知才能及时弹出。
+
+final class BackgroundKeepAlive {
+    static let shared = BackgroundKeepAlive()
+    private var player: AVAudioPlayer?
+
+    var isRunning: Bool { return player?.isPlaying ?? false }
+
+    func start() {
+        if isRunning { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let p = try AVAudioPlayer(data: Self.silentWav(seconds: 30))
+            p.numberOfLoops = -1
+            p.volume = 0
+            p.prepareToPlay()
+            guard p.play() else { return }
+            player = p
+        } catch {
+            // 保活失败不影响通知（只是后台驻留时间变短）
+        }
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+
+    // 现场生成一段 16bit 单声道静音 WAV，不依赖任何音频资源文件
+    private static func silentWav(seconds: Int) -> Data {
+        let sampleRate = 8000
+        let channels = 1
+        let bits = 16
+        let frames = sampleRate * seconds
+        let dataSize = frames * channels * bits / 8
+        var d = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: Array("RIFF".utf8))
+        u32(UInt32(36 + dataSize))
+        d.append(contentsOf: Array("WAVE".utf8))
+        d.append(contentsOf: Array("fmt ".utf8))
+        u32(16)
+        u16(1)
+        u16(UInt16(channels))
+        u32(UInt32(sampleRate))
+        u32(UInt32(sampleRate * channels * bits / 8))
+        u16(UInt16(channels * bits / 8))
+        u16(UInt16(bits))
+        d.append(contentsOf: Array("data".utf8))
+        u32(UInt32(dataSize))
+        d.append(Data(count: dataSize))
+        return d
     }
 }
