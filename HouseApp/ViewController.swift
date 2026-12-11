@@ -148,13 +148,17 @@ class ViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHan
     }
 
     private func share(title: String, link: String) {
-        var items: [Any] = [title]
-        if let url = URL(string: link) {
-            items.append(url)
+        // 层级/分级分享统一以微信卡片形式呈现：微信只对「单个纯 URL」抓取页面 og
+        // （标题/描述/红色房子封面）。若把 title 作为独立文本项一起传入，微信会当成
+        // 纯文本链接，不出卡片。与安卓 EXTRA_TEXT 只发链接的口径保持一致。
+        // 卡片上的标题/描述由页面 og 标签提供，无需额外文本项。
+        let item: Any
+        if let url = URL(string: link), url.scheme != nil {
+            item = url
         } else {
-            items.append(link)
+            item = link
         }
-        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [item], applicationActivities: nil)
         if let popover = controller.popoverPresentationController {
             popover.sourceView = view
             popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
